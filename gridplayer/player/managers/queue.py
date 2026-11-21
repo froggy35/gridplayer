@@ -27,6 +27,9 @@ class QueueManager(ManagerBase):
         super().__init__(**kwargs)
 
         self._ctx.is_queue_mode = Settings().get("queue/autostart")
+        # one video at a time, shown in every cell, staggered in time
+        self._ctx.is_queue_mirror = Settings().get("queue/mirror")
+        self._mirror_current: Video | None = None
 
         # remembered between starts (per copy, in the portable version)
         self._slots = min(max(Settings().get("queue/slots"), 1), MAX_SLOTS)
@@ -50,6 +53,8 @@ class QueueManager(ManagerBase):
             "get_queue_slots": lambda: str(self._slots),
             "toggle_queue_repeat": self.toggle_queue_repeat,
             "is_queue_repeat": lambda: self._is_repeat,
+            "toggle_queue_mirror": self.toggle_queue_mirror,
+            "is_queue_mirror": lambda: self._ctx.is_queue_mirror,
             "toggle_queue_shuffle": self.toggle_queue_shuffle,
             "is_queue_shuffle": lambda: self._is_shuffle,
             "toggle_queue_autostart": self.toggle_queue_autostart,
@@ -83,9 +88,18 @@ class QueueManager(ManagerBase):
         self._queue = list(self._playlist)
         self._cursor = min(self._slots, len(self._queue))
 
+        if self._ctx.is_queue_mirror:
+            # the first video goes to every cell, the rest waits
+            self._cursor = min(1, len(self._queue))
+            self._mirror_current = self._queue[0] if self._queue else None
+
         # what is on screen stays, the rest waits in random order
         if self._is_shuffle:
             self._shuffle_unplayed()
+
+        if self._mirror_current is not None:
+            self._mirror_show()
+            return
 
         extra = blocks[self._slots :]
         if extra:
@@ -100,6 +114,7 @@ class QueueManager(ManagerBase):
 
         self._ctx.is_queue_mode = False
         self._update_queue_buttons()
+        self._mirror_current = None
         self._playlist = []
         self._queue = []
         self._cursor = 0
@@ -127,6 +142,10 @@ class QueueManager(ManagerBase):
             self._apply_slot_count()
 
     def _apply_slot_count(self):
+        if self._ctx.is_queue_mirror and self._mirror_current is not None:
+            self._mirror_show()
+            return
+
         blocks = self._blocks_in_grid_order()
 
         if len(blocks) > self._slots:
@@ -139,6 +158,76 @@ class QueueManager(ManagerBase):
     def toggle_queue_repeat(self):
         self._is_repeat = not self._is_repeat
         Settings().set("queue/repeat", self._is_repeat)
+
+    def toggle_queue_mirror(self):
+        self._ctx.is_queue_mirror = not self._ctx.is_queue_mirror
+        Settings().set("queue/mirror", self._ctx.is_queue_mirror)
+        self._update_queue_buttons()
+
+        if not self._ctx.is_queue_mode:
+            return
+
+        if not self._ctx.is_queue_mirror:
+            # back to the normal queue: the first cell keeps its video,
+            # the others get the next ones in line straight away
+            self._mirror_current = None
+            for vb in self._blocks_in_grid_order()[1:]:
+                template = self._take_next(leaving=vb)
+                if template is None:
+                    break
+                vb.queue_load(template)
+            return
+
+        blocks = self._blocks_in_grid_order()
+        if not blocks:
+            return
+
+        # the first cell's video goes to every cell
+        first = blocks[0].video_params
+        self._mirror_current = _template_from(first)
+        for index, template in enumerate(self._queue):
+            if template.uri == first.uri:
+                self._cursor = index + 1
+                break
+
+        self._mirror_show()
+
+    def _mirror_advance(self):
+        template = self._take_next(avoid_duplicates=False)
+
+        if template is None:
+            # queue ran out and repeat is off
+            for vb in self._ctx.video_blocks:
+                vb.stop_playback()
+            return
+
+        self._mirror_current = template
+        self._mirror_show()
+
+    def _mirror_show(self):
+        """Every cell plays the current video, evenly spread across it."""
+
+        template = self._mirror_current
+
+        blocks = self._blocks_in_grid_order()
+        if len(blocks) > self._slots:
+            extra = blocks[self._slots :]
+            self._ctx.commands.remove_video_blocks([vb.video_id for vb in extra])
+
+        existing = set(self._ctx.video_blocks)
+        missing = self._slots - len(self._ctx.video_blocks)
+        if missing > 0:
+            self._ctx.commands.add_videos_to_layout_direct(
+                [_fresh_video(template) for _ in range(missing)]
+            )
+
+        for index, vb in enumerate(self._blocks_in_grid_order()):
+            fraction = index / self._slots
+            if vb in existing:
+                vb.queue_load(template, start_fraction=fraction)
+            else:
+                # brand new cell, already loading the right video
+                vb.set_queue_start_fraction(fraction)
 
     def toggle_queue_shuffle(self):
         self._is_shuffle = not self._is_shuffle
@@ -208,11 +297,22 @@ class QueueManager(ManagerBase):
         self._ctx.commands.add_video_blocks(videos)
 
     def on_playlist_closed(self):
+        self._mirror_current = None
         self._playlist = []
         self._queue = []
         self._cursor = 0
 
     def _fill_free_slots(self):
+        if self._ctx.is_queue_mirror:
+            if self._mirror_current is None:
+                self._mirror_current = self._take_next(avoid_duplicates=False)
+                if self._mirror_current is None:
+                    return
+                self._mirror_show()
+            elif len(self._ctx.video_blocks) != self._slots:
+                self._mirror_show()
+            return
+
         free = self._slots - len(self._ctx.video_blocks)
         if free <= 0:
             return
@@ -237,6 +337,10 @@ class QueueManager(ManagerBase):
         if not self._ctx.is_queue_mode:
             return
 
+        if self._ctx.is_queue_mirror:
+            self._mirror_advance()
+            return
+
         for vb in self._blocks_in_grid_order():
             self.on_slot_finished(vb.id)
 
@@ -252,6 +356,11 @@ class QueueManager(ManagerBase):
         if vb is None:
             return
 
+        if self._ctx.is_queue_mirror:
+            # one cell skipped: they all move on together
+            self._mirror_advance()
+            return
+
         template = self._take_next(leaving=vb)
 
         if template is None:
@@ -261,7 +370,7 @@ class QueueManager(ManagerBase):
 
         vb.queue_load(template)
 
-    def _take_next(self, leaving=None, extra_on_screen=()):
+    def _take_next(self, leaving=None, extra_on_screen=(), avoid_duplicates=True):
         """Hand out the next template from the queue.
 
         Tries not to put a video on screen twice: if the next one in line is
@@ -278,6 +387,11 @@ class QueueManager(ManagerBase):
                 return None
             # every video had its turn: next round, freshly shuffled
             self._start_new_round()
+
+        if not avoid_duplicates:
+            template = self._queue[self._cursor]
+            self._cursor += 1
+            return template
 
         on_screen = {
             str(vb.video_params.uri)

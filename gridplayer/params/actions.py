@@ -1698,6 +1698,13 @@ ACTIONS = MappingProxyType(
             "func": "queue_skip_all",
             "show_if": "is_queue_mode",
         },
+        "Queue Mirror": {
+            "title": translate("Queue", "Same Video In Every Cell"),
+            "key": "Alt+V",
+            "icon": "grid",
+            "func": "toggle_queue_mirror",
+            "check_if": "is_queue_mirror",
+        },
         "Queue Shuffle": {
             "title": translate("Queue", "Shuffle Queue"),
             "icon": "loop-random",

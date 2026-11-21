@@ -167,6 +167,22 @@ def _is_queue_slot(block) -> bool:
     return getattr(block._ctx, "is_queue_mode", False) is True
 
 
+def _is_mirror(block) -> bool:
+    return getattr(block._ctx, "is_queue_mirror", False) is True
+
+
+def _is_queue_advance(block) -> bool:
+    """Does the end of the video hand this cell the next one from the queue?
+
+    Not when every cell shows the same video: those loop until skipped.
+    """
+
+    return (
+        _is_queue_slot(block)
+        and getattr(block._ctx, "is_queue_mirror", False) is not True
+    )
+
+
 def only_initialized(func):
     def wrapper(*args, **kwargs):
         self = args[0]
@@ -428,6 +444,9 @@ class VideoBlock(QWidget):
         self._queue_error_timer.setInterval(QUEUE_ERROR_SKIP_MS)
         self._queue_error_timer.timeout.connect(self._queue_skip_after_error)
 
+        # same video in every cell: where in the video this cell starts (0..1)
+        self._queue_start_fraction = None
+
         # held until they are done, the pool only has the C++ side of them
         self._screenshot_jobs: set[ScreenshotJob] = set()
         self._is_screenshot_quiet = False
@@ -576,9 +595,11 @@ class VideoBlock(QWidget):
             (overlay.random_clicked, self.random_spot),
             (overlay.random_all_clicked, self.random_spot_all),
             (overlay.mute_all_clicked, self.mute_unmute_all),
+            (overlay.mirror_clicked, self.toggle_queue_mirror),
         )
 
         overlay.set_queue_buttons_visible(_is_queue_slot(self))
+        overlay.set_is_mirror(_is_mirror(self))
 
         return overlay
 
@@ -2456,7 +2477,7 @@ class VideoBlock(QWidget):
         if is_segment:
             return True
 
-        if _is_queue_slot(self):
+        if _is_queue_advance(self):
             return False
 
         return self.video_params.end_action == VideoEndAction.LOOP_FILE
@@ -2588,7 +2609,7 @@ class VideoBlock(QWidget):
             self.video_params.end_action == VideoEndAction.LOOP_FILE
             and self.video_params.loop_start is None
             and not self.video_params.is_start_random
-            and not _is_queue_slot(self)
+            and not _is_queue_advance(self)
         )
 
         # VLC has already looped it seamlessly, which is the whole point
@@ -2614,8 +2635,13 @@ class VideoBlock(QWidget):
             self._loop_to_start()
             return
 
-        if _is_queue_slot(self):
+        if _is_queue_advance(self):
             self.queue_end_reached.emit(self.id)
+            return
+
+        if _is_queue_slot(self):
+            # same video in every cell: this one loops until skipped
+            self._loop_to_start()
             return
 
         end_action = self.video_params.end_action
@@ -3149,6 +3175,8 @@ class VideoBlock(QWidget):
 
         self.video_driver.adjust_view()
 
+        self._apply_queue_start_fraction()
+
     @only_with_video_tacks
     def set_aspect(self, aspect: VideoAspect):
         self.video_params.aspect_mode = aspect
@@ -3569,6 +3597,13 @@ class VideoBlock(QWidget):
 
     def update_queue_buttons(self):
         self.overlay.set_queue_buttons_visible(_is_queue_slot(self))
+        self.overlay.set_is_mirror(_is_mirror(self))
+
+    def toggle_queue_mirror(self):
+        """Same video in every cell <-> normal queue."""
+
+        if _is_queue_slot(self):
+            self._ctx.commands.toggle_queue_mirror()
 
     def _queue_schedule_error_skip(self):
         if _is_queue_slot(self) and not self._is_closing:
@@ -3578,7 +3613,23 @@ class VideoBlock(QWidget):
         if self._is_error and not self._is_closing and _is_queue_slot(self):
             self.queue_end_reached.emit(self.id)
 
-    def queue_load(self, template: Video):
+    def set_queue_start_fraction(self, fraction):
+        """Start this cell part way into its video (0 = start, 0.5 = middle)."""
+
+        self._queue_start_fraction = fraction
+        if self.is_video_initialized:
+            self._apply_queue_start_fraction()
+
+    def _apply_queue_start_fraction(self):
+        fraction = self._queue_start_fraction
+        if fraction is None:
+            return
+
+        self._queue_start_fraction = None
+        if fraction > 0:
+            self.seek_percent(fraction)
+
+    def queue_load(self, template: Video, start_fraction=None):
         """Play the next queued video in this very cell.
 
         The cell keeps its identity and its own settings (volume, mute,
@@ -3594,9 +3645,14 @@ class VideoBlock(QWidget):
 
         params = self.video_params
 
+        self._queue_start_fraction = start_fraction
+
         is_same_file = params.uri == template.uri
         if is_same_file and self.is_video_initialized and not self._is_error:
-            self.seek(self.loop_start)
+            if start_fraction is None:
+                self.seek(self.loop_start)
+            else:
+                self._apply_queue_start_fraction()
             self.set_pause(False)
             return
 

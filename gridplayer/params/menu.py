@@ -475,6 +475,7 @@ SECTIONS = MappingProxyType(
                 "Queue Slots: %v",
                 "Queue Repeat",
                 "Queue Shuffle",
+                "Queue Mirror",
                 "Queue Autostart",
                 "Queue Progress: %v",
             ),

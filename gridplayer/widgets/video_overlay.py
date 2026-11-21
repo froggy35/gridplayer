@@ -16,6 +16,7 @@ from gridplayer.utils.qt import MILLISECONDS, qt_connect, translate
 from gridplayer.utils.time_txt import get_time_txt
 from gridplayer.widgets.video_overlay_buttons import (
     OverlayExitButton,
+    OverlayMirrorButton,
     OverlayMuteAllButton,
     OverlayPlayPauseButton,
     OverlayRandomAllButton,
@@ -64,6 +65,7 @@ class OverlayBlock(QWidget):
     random_clicked = pyqtSignal()
     random_all_clicked = pyqtSignal()
     mute_all_clicked = pyqtSignal()
+    mirror_clicked = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -109,6 +111,7 @@ class OverlayBlock(QWidget):
             (self.random_button.clicked, self.random_clicked),
             (self.random_all_button.clicked, self.random_all_clicked),
             (self.mute_all_button.clicked, self.mute_all_clicked),
+            (self.mirror_button.clicked, self.mirror_clicked),
             (self.volume_bar.position_changed, self.emit_volume_position),
         )
 
@@ -185,6 +188,11 @@ class OverlayBlock(QWidget):
         self.bottom_bar.addWidget(self.play_pause_button)
         self.bottom_bar.addWidget(self.skip_button)
         self.bottom_bar.addWidget(self.skip_all_button)
+
+        self.mirror_button = OverlayMirrorButton(parent=self)
+        self.mirror_button.hide()
+        self.set_is_mirror(False)
+        self.bottom_bar.addWidget(self.mirror_button)
 
         self.random_button = OverlayRandomButton(parent=self)
         self.random_button.setToolTip(translate("Queue", "Random spot in this video"))
@@ -370,6 +378,15 @@ class OverlayBlock(QWidget):
     def set_queue_buttons_visible(self, is_visible: bool):
         self.skip_button.setVisible(is_visible)
         self.skip_all_button.setVisible(is_visible)
+        self.mirror_button.setVisible(is_visible)
+
+    def set_is_mirror(self, is_mirror: bool):
+        self.mirror_button.is_off = not is_mirror
+        if is_mirror:
+            tip = translate("Queue", "Same video in every cell (click: normal queue)")
+        else:
+            tip = translate("Queue", "Normal queue (click: same video in every cell)")
+        self.mirror_button.setToolTip(tip)
 
     @pyqtSlot(bool)
     def set_volume_button_visible(self, is_visible):

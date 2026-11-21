@@ -27,9 +27,14 @@ class FakeBlock:
     def video_id(self):
         return str(self.video_params.id)
 
-    def queue_load(self, template):
+    def queue_load(self, template, start_fraction=None):
         self.loaded.append(template)
-        self.video_params = template.model_copy()
+        # like the real cell: new file, same cell identity
+        self.video_params = template.model_copy(update={"id": self.video_params.id})
+        self.fraction = start_fraction
+
+    def set_queue_start_fraction(self, fraction):
+        self.fraction = fraction
 
     def stop_playback(self):
         self.stopped = True
@@ -50,7 +55,13 @@ class FakeBlocks(list):
 def queue():
     from gridplayer.settings import Settings
 
-    for key in ("queue/slots", "queue/repeat", "queue/autostart", "queue/shuffle"):
+    for key in (
+        "queue/slots",
+        "queue/repeat",
+        "queue/autostart",
+        "queue/shuffle",
+        "queue/mirror",
+    ):
         Settings().reset(key)
 
     ctx = Context()
@@ -80,7 +91,13 @@ def queue():
     ctx.commands.update(manager.commands)
     yield SimpleNamespace(manager=manager, ctx=ctx)
 
-    for key in ("queue/slots", "queue/repeat", "queue/autostart", "queue/shuffle"):
+    for key in (
+        "queue/slots",
+        "queue/repeat",
+        "queue/autostart",
+        "queue/shuffle",
+        "queue/mirror",
+    ):
         Settings().reset(key)
 
 
@@ -571,3 +588,176 @@ def test_cell_mute_all_asks_every_video(mocker):
     VideoBlock.mute_unmute_all(block)
 
     block._ctx.commands.all_toggle_muted.assert_called_once()
+
+
+# --- same video in every cell ---
+
+
+def _fractions(ctx):
+    return [b.fraction for b in ctx.video_blocks]
+
+
+def test_mirror_shows_one_video_everywhere_staggered(queue):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+
+    assert _on_screen(queue.ctx) == ["1.mp4"] * 4
+    assert _fractions(queue.ctx) == [0, 0.25, 0.5, 0.75]
+
+
+def test_mirror_skip_moves_every_cell_to_the_next_video(queue):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+
+    _finish(queue, 2)  # skip pressed in any one cell
+    assert _on_screen(queue.ctx) == ["2.mp4"] * 4
+    assert _fractions(queue.ctx) == [0, 0.25, 0.5, 0.75]
+
+    queue.manager.queue_skip_all()  # and the skip-all button
+    assert _on_screen(queue.ctx) == ["1.mp4"] * 4  # repeat wraps around
+
+
+def test_mirror_stops_everything_at_the_end_without_repeat(queue):
+    queue.manager.toggle_queue_repeat()
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+
+    _finish(queue, 0)  # -> 2
+    _finish(queue, 0)  # nothing left
+    assert all(b.stopped for b in queue.ctx.video_blocks)
+
+
+def test_mirror_follows_the_slot_count(queue, mocker):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+
+    mocker.patch(
+        "gridplayer.player.managers.queue.QCustomSpinboxInput.get_int",
+        return_value=2,
+    )
+    queue.manager.ask_queue_slots()
+
+    assert _on_screen(queue.ctx) == ["1.mp4"] * 2
+    assert _fractions(queue.ctx) == [0, 0.5]
+
+
+def test_switching_mirror_on_takes_the_first_cells_video(queue):
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(n) for n in range(1, 11)])
+
+    queue.manager.toggle_queue_mirror()
+    assert _on_screen(queue.ctx) == ["1.mp4"] * 4
+
+    _finish(queue, 0)
+    assert _on_screen(queue.ctx) == ["2.mp4"] * 4
+
+
+def test_mirror_with_shuffle_shows_each_video_once_per_round(queue):
+    queue.manager.toggle_queue_shuffle()
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(n) for n in range(1, 21)])
+
+    seen = [_on_screen(queue.ctx)[0]]
+    for _ in range(19):
+        _finish(queue, 0)
+        assert len(set(_on_screen(queue.ctx))) == 1  # always one video
+        seen.append(_on_screen(queue.ctx)[0])
+
+    assert sorted(seen) == sorted(f"{n}.mp4" for n in range(1, 21))
+
+
+def test_mirror_is_remembered(queue):
+    from gridplayer.settings import Settings
+
+    queue.manager.toggle_queue_mirror()
+    assert Settings().get("queue/mirror") is True
+
+    restarted = QueueManager(context=queue.ctx, parent=None)
+    assert restarted.commands["is_queue_mirror"]() is True
+
+
+def test_mirror_cell_loops_instead_of_moving_on(mocker):
+    block = _mock_block(mocker, is_queue_mode=True)
+    block._ctx.is_queue_mirror = True
+
+    VideoBlock.loop_end_action(block)
+
+    block._loop_to_start.assert_called_once()
+    block.queue_end_reached.emit.assert_not_called()
+
+
+def test_mirror_vlc_wrap_is_a_plain_loop(mocker):
+    block = _mock_block(mocker, is_queue_mode=True)
+    block._ctx.is_queue_mirror = True
+    block.video_params.is_start_random = False
+
+    VideoBlock._loop_wrapped(block)
+
+    block.loop_end_action.assert_not_called()
+
+
+# --- switch button: same video everywhere <-> normal queue ---
+
+
+def test_mirror_button_only_in_queue_mode():
+    from gridplayer.widgets.video_overlay import OverlayBlock
+
+    overlay = OverlayBlock()
+    assert overlay.mirror_button.isHidden()
+
+    overlay.set_queue_buttons_visible(True)
+    assert not overlay.mirror_button.isHidden()
+
+
+def test_mirror_button_shows_the_current_state():
+    from gridplayer.widgets.video_overlay import OverlayBlock
+
+    overlay = OverlayBlock()
+
+    overlay.set_is_mirror(True)
+    assert overlay.mirror_button.is_off is False  # solid squares
+
+    overlay.set_is_mirror(False)
+    assert overlay.mirror_button.is_off is True  # checkerboard
+
+
+def test_mirror_button_sends_its_click():
+    from gridplayer.widgets.video_overlay import OverlayBlock
+
+    overlay = OverlayBlock()
+    received = []
+    overlay.mirror_clicked.connect(lambda: received.append("switch"))
+    overlay.mirror_button.clicked.emit()
+    assert received == ["switch"]
+
+
+def test_cell_switch_button_flips_the_mode(mocker):
+    block = _mock_block(mocker, is_queue_mode=True)
+    block._ctx.commands = mocker.Mock()
+
+    VideoBlock.toggle_queue_mirror(block)
+
+    block._ctx.commands.toggle_queue_mirror.assert_called_once()
+
+
+def test_switching_back_and_forth_in_queue_mode(queue):
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(n) for n in range(1, 11)])
+    blocks = list(queue.ctx.video_blocks)
+    before = getattr(blocks[0], "buttons_updated", 0)
+
+    queue.manager.toggle_queue_mirror()  # -> same video everywhere
+    assert _on_screen(queue.ctx) == ["1.mp4"] * 4
+    assert blocks[0].buttons_updated == before + 1  # icons told
+
+    queue.manager.toggle_queue_mirror()  # -> normal queue again
+    # different videos right away, the first cell keeps its own
+    assert _on_screen(queue.ctx) == ["1.mp4", "2.mp4", "3.mp4", "4.mp4"]
+
+    _finish(queue, 3)  # one cell ends: only that cell moves on
+    assert _on_screen(queue.ctx) == ["1.mp4", "2.mp4", "3.mp4", "5.mp4"]

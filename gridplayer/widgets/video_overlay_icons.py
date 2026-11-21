@@ -1,6 +1,6 @@
 import math
 
-from PyQt5.QtCore import QPointF, QRect, Qt
+from PyQt5.QtCore import QPointF, QRect, QRectF, Qt
 from PyQt5.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 
 
@@ -196,3 +196,44 @@ def draw_mute_all(rect, painter, color_fg, color_bg):
     cy = rect.y() + rect.height() / 2
     _speaker(painter, rect.x() + 3, cy, height, color_fg)
     _speaker(painter, rect.x() + 3 + height * 0.55, cy, height, color_fg)
+
+
+def _four_squares(rect, painter, color_fg, filled):
+    """A 2x2 grid of little squares; filled[i] says which are solid."""
+
+    painter.setRenderHint(QPainter.Antialiasing, True)
+
+    size = min(rect.width(), rect.height()) - 8
+    gap = max(size * 0.14, 1.5)
+    cell = (size - gap) / 2
+    x0 = rect.x() + (rect.width() - size) / 2
+    y0 = rect.y() + (rect.height() - size) / 2
+
+    pen = QPen(color_fg)
+    pen.setWidthF(max(cell * 0.18, 1.2))
+
+    for i, is_filled in enumerate(filled):
+        x = x0 + (i % 2) * (cell + gap)
+        y = y0 + (i // 2) * (cell + gap)
+        if is_filled:
+            painter.setPen(Qt.NoPen)
+            painter.fillRect(QRectF(x, y, cell, cell), color_fg)
+        else:
+            inset = pen.widthF() / 2
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(
+                QRectF(x + inset, y + inset, cell - 2 * inset, cell - 2 * inset)
+            )
+
+
+def draw_mirror_on(rect, painter, color_fg, color_bg):
+    """Same video in every cell: four identical solid squares."""
+
+    _four_squares(rect, painter, color_fg, (True, True, True, True))
+
+
+def draw_mirror_off(rect, painter, color_fg, color_bg):
+    """Different videos in the cells: a checkerboard."""
+
+    _four_squares(rect, painter, color_fg, (True, False, False, True))

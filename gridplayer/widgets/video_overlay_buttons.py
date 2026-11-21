@@ -8,6 +8,8 @@ from gridplayer.utils.qt import QABC
 from gridplayer.widgets.video_overlay_elements import OverlayWidget
 from gridplayer.widgets.video_overlay_icons import (
     draw_cross,
+    draw_mirror_off,
+    draw_mirror_on,
     draw_mute_all,
     draw_pause,
     draw_play,
@@ -224,3 +226,17 @@ class OverlayMuteAllButton(OverlayButton):
 
     def icon_off(self, rect, painter, color_fg, color_bg):
         return draw_mute_all(rect, painter, color_fg, color_bg)
+
+
+class OverlayMirrorButton(OverlayButton):
+    """Switch between one video in every cell and the normal queue.
+
+    Shows the current state: solid squares while every cell plays the same
+    video, a checkerboard for the normal queue (is_off).
+    """
+
+    def icon(self, rect, painter, color_fg, color_bg):
+        return draw_mirror_on(rect, painter, color_fg, color_bg)
+
+    def icon_off(self, rect, painter, color_fg, color_bg):
+        return draw_mirror_off(rect, painter, color_fg, color_bg)

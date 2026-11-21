@@ -161,6 +161,7 @@ _default_settings = {
     "queue/repeat": True,
     "queue/autostart": False,
     "queue/shuffle": False,
+    "queue/mirror": False,
     "recent_list_videos": RecentListVideos(),
     "recent_list_playlists": RecentListPlaylists(),
 }
