@@ -1,5 +1,6 @@
 """Queue mode: a long playlist fed through a fixed number of grid cells."""
 
+import itertools
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -16,10 +17,14 @@ def _video(n):
     return Video(uri=f"https://example.com/video_{n}.mp4")
 
 
+_BLOCK_IDS = itertools.count()
+
+
 class FakeBlock:
     def __init__(self, video):
         self.video_params = video
-        self.id = f"block-{video.uri}"
+        # unique like the real cells, even when they show the same file
+        self.id = f"block-{next(_BLOCK_IDS)}"
         self.loaded = []
         self.stopped = False
 
@@ -35,6 +40,9 @@ class FakeBlock:
 
     def set_queue_start_fraction(self, fraction):
         self.fraction = fraction
+
+    def mirror_shift(self, distance_ms):
+        self.shifted = [*getattr(self, "shifted", []), distance_ms]
 
     def stop_playback(self):
         self.stopped = True
@@ -761,3 +769,95 @@ def test_switching_back_and_forth_in_queue_mode(queue):
 
     _finish(queue, 3)  # one cell ends: only that cell moves on
     assert _on_screen(queue.ctx) == ["1.mp4", "2.mp4", "3.mp4", "5.mp4"]
+
+
+# --- same video everywhere: seeking moves every cell by the same distance ---
+
+
+def _seek_block(mocker, *, mirror=True, queue_mode=True, before=10_000, after=25_000):
+    block = mocker.Mock()
+    block._ctx = SimpleNamespace(
+        is_queue_mode=queue_mode, is_queue_mirror=mirror, commands=mocker.Mock()
+    )
+    block.is_video_initialized = True
+    block.is_live = False
+    block.video_driver.length = 60_000
+    block.position = 0.5
+    block.time = before
+    block.id = "cell-1"
+
+    def jump(*_):
+        block.time = after
+
+    block.seek_percent.side_effect = jump
+    block.seek_shift_ms.side_effect = jump
+    block.seek_random.side_effect = jump
+    return block
+
+
+def test_seek_moves_the_other_cells_by_the_distance(mocker):
+    block = _seek_block(mocker)
+
+    VideoBlock.manual_seek(block, "seek_percent", 0.5)
+
+    block._ctx.commands.queue_mirror_shift.assert_called_once_with("cell-1", 15_000)
+    # the spacing must not be undone by seek sync
+    block.sync_percent.emit.assert_not_called()
+
+
+def test_seek_backwards_moves_them_back(mocker):
+    block = _seek_block(mocker, before=30_000, after=25_000)
+
+    VideoBlock.manual_seek(block, "seek_shift_ms", -5000)
+
+    block._ctx.commands.queue_mirror_shift.assert_called_once_with("cell-1", -5000)
+
+
+def test_random_jump_stays_in_its_cell(mocker):
+    block = _seek_block(mocker)
+
+    VideoBlock.manual_seek(block, "seek_random")
+
+    block._ctx.commands.queue_mirror_shift.assert_not_called()
+
+
+def test_normal_queue_seeks_as_before(mocker):
+    block = _seek_block(mocker, mirror=False)
+
+    VideoBlock.manual_seek(block, "seek_percent", 0.5)
+
+    block._ctx.commands.queue_mirror_shift.assert_not_called()
+    block.sync_percent.emit.assert_called_once()
+
+
+def test_mirror_shift_wraps_around_the_end(mocker):
+    block = mocker.Mock()
+    block.is_video_initialized = True
+    block.is_live = False
+    block.video_driver.length = 60_000
+    block.time = 55_000
+
+    VideoBlock.mirror_shift(block, 10_000)
+
+    block.seek.assert_called_once_with(5_000)
+
+
+def test_queue_moves_every_other_cell(queue):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+    blocks = list(queue.ctx.video_blocks)
+
+    queue.manager.queue_mirror_shift(blocks[1].id, 7000)
+
+    assert getattr(blocks[1], "shifted", []) == []
+    assert all(b.shifted == [7000] for b in blocks if b is not blocks[1])
+
+
+def test_queue_ignores_shifts_outside_mirror_mode(queue):
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(n) for n in range(1, 5)])
+
+    queue.manager.queue_mirror_shift(queue.ctx.video_blocks[0].id, 7000)
+
+    assert all(not hasattr(b, "shifted") for b in queue.ctx.video_blocks)

@@ -167,6 +167,13 @@ def _is_queue_slot(block) -> bool:
     return getattr(block._ctx, "is_queue_mode", False) is True
 
 
+# seeks that move the other cells along in the same-video mode. Not the
+# random jump: that one is meant for the one cell it was pressed in.
+_MIRROR_SHIFT_COMMANDS = frozenset(
+    {"seek", "seek_percent", "seek_shift_ms", "seek_shift_percent"}
+)
+
+
 def _is_mirror(block) -> bool:
     return getattr(block._ctx, "is_queue_mirror", False) is True
 
@@ -908,12 +915,29 @@ class VideoBlock(QWidget):
     @only_initialized
     @only_seekable
     def manual_seek(self, command, *args):
+        # same video in every cell: the others move by the same distance,
+        # so the cells keep their spacing
+        is_mirror_shift = (
+            command in _MIRROR_SHIFT_COMMANDS
+            and _is_queue_slot(self)
+            and _is_mirror(self)
+            and self.is_video_initialized
+        )
+        time_before = self.time if is_mirror_shift else None
+
         getattr(self, command)(*args)
 
         # a seek past the end is the end arriving early, and the end action
         # may have taken the player away with it -- stopped, closed, or left
         # loading the next file, with no position to report either way
         if not self.is_video_initialized:
+            return
+
+        if is_mirror_shift:
+            distance = (self.time or 0) - (time_before or 0)
+            if distance:
+                self._ctx.commands.queue_mirror_shift(self.id, distance)
+            # seek sync would line the cells up and undo the spacing
             return
 
         if command in {"next_frame", "previous_frame"} and self.video_tracks:
@@ -3588,6 +3612,17 @@ class VideoBlock(QWidget):
         """Every video jumps to a random spot, same as Shift+R."""
 
         self._ctx.commands.all("seek_random")
+
+    @only_initialized
+    @only_seekable
+    def mirror_shift(self, distance_ms: int):
+        """Move by the distance another cell moved, wrapping around."""
+
+        length = self.video_driver.length
+        if not length:
+            return
+
+        self.seek(int((self.time + distance_ms) % length))
 
     def queue_skip_all(self):
         """Every cell moves on to its next video."""

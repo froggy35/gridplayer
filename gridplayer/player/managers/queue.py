@@ -62,6 +62,7 @@ class QueueManager(ManagerBase):
             "get_queue_progress": self.get_queue_progress,
             "queue_add": self.queue_add,
             "queue_skip_all": self.queue_skip_all,
+            "queue_mirror_shift": self.queue_mirror_shift,
         }
 
     # --- mode ---
@@ -330,6 +331,16 @@ class QueueManager(ManagerBase):
             )
 
     # --- a slot finished ---
+
+    def queue_mirror_shift(self, block_id, distance_ms):
+        """One cell was moved: move the others by the same distance."""
+
+        if not (self._ctx.is_queue_mode and self._ctx.is_queue_mirror):
+            return
+
+        for vb in self._ctx.video_blocks:
+            if vb.id != block_id:
+                vb.mirror_shift(distance_ms)
 
     def queue_skip_all(self):
         """Every cell moves on to its next video at once."""
