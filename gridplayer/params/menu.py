@@ -524,6 +524,7 @@ SECTIONS = MappingProxyType(
             "About",
             "---",
             "Fullscreen",
+            "Fullscreen All Screens",
             "Minimize",
             "Quit",
         ],

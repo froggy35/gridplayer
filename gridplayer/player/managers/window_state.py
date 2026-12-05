@@ -1,6 +1,7 @@
 import base64
 
 from PyQt5.QtCore import QEvent, QSize, Qt, pyqtSignal, pyqtSlot
+from PyQt5.QtGui import QGuiApplication
 
 from gridplayer.params import env
 from gridplayer.params.static import PLAYER_INITIAL_SIZE, PLAYER_MIN_SIZE, WindowState
@@ -19,6 +20,11 @@ class WindowStateManager(ManagerBase):
 
         self._ctx.is_maximized_pre_fullscreen = False
         self._ctx.window_state = self.window_state
+
+        # fullscreen across every monitor (Windows only), see win32_span
+        self._all_screens = None
+        self._all_screens_was_fullscreen = False
+        self._pre_all_screens_geometry = None
         self._ctx.is_pause_minimized = Settings().get("playlist/pause_minimized")
 
         self.pre_minimize_unpaused = []
@@ -52,6 +58,9 @@ class WindowStateManager(ManagerBase):
             "close": self.parent().close,
             "fullscreen": self.cmd_fullscreen,
             "is_fullscreen": self.parent().isFullScreen,
+            "fullscreen_all_screens": self.cmd_fullscreen_all_screens,
+            "is_fullscreen_all_screens": lambda: self._all_screens is not None,
+            "is_multiple_screens": is_multiple_screens,
             "activate_window": self.activate_window,
             "is_pause_minimized": lambda: self._ctx.is_pause_minimized,
             "set_pause_minimized": self.set_pause_minimized,
@@ -90,6 +99,11 @@ class WindowStateManager(ManagerBase):
         force_terminate()
 
     def cmd_fullscreen(self):
+        # F leaves fullscreen across all monitors too
+        if self._all_screens is not None:
+            self.cmd_fullscreen_all_screens()
+            return
+
         if self.parent().isFullScreen():
             if self._ctx.is_maximized_pre_fullscreen:
                 self.parent().showMaximized()
@@ -103,6 +117,52 @@ class WindowStateManager(ManagerBase):
             )
 
             self.parent().showFullScreen()
+
+    def cmd_fullscreen_all_screens(self):
+        """Fullscreen across every monitor, or back to how it was before."""
+
+        if not env.IS_WINDOWS:
+            return
+
+        from gridplayer.utils import win32_span
+
+        window = self.parent()
+
+        if self._all_screens is not None:
+            state, self._all_screens = self._all_screens, None
+            try:
+                win32_span.unspan(state)
+            except OSError:
+                self._log.warning("Leaving all-screens fullscreen", exc_info=True)
+
+            if self._all_screens_was_fullscreen:
+                window.showFullScreen()
+            return
+
+        was_fullscreen = window.isFullScreen()
+        pre_geometry = window.saveGeometry()
+
+        # out of Qt's own fullscreen first: Qt puts the frame back itself
+        if was_fullscreen:
+            window.showNormal()
+
+        hwnd = int(window.winId())
+
+        try:
+            # read while still maximized, so it comes back maximized
+            placement = win32_span.get_placement(hwnd)
+            if window.isMaximized():
+                window.showNormal()
+            state = win32_span.span(hwnd, placement)
+        except OSError:
+            self._log.warning("Fullscreen on all screens failed", exc_info=True)
+            if was_fullscreen:
+                window.showFullScreen()
+            return
+
+        self._all_screens = state
+        self._all_screens_was_fullscreen = was_fullscreen
+        self._pre_all_screens_geometry = pre_geometry
 
     def set_pause_minimized(self, is_pause):
         self._ctx.is_pause_minimized = is_pause
@@ -121,6 +181,19 @@ class WindowStateManager(ManagerBase):
         self.parent().activateWindow()
 
     def window_state(self):
+        # stretched over every monitor: save the window as it was before
+        if self._all_screens is not None:
+            return WindowState(
+                is_maximized=(
+                    self._all_screens.was_maximized
+                    or self._ctx.is_maximized_pre_fullscreen
+                ),
+                is_fullscreen=self._all_screens_was_fullscreen,
+                geometry=base64.b64encode(
+                    bytes(self._pre_all_screens_geometry)
+                ).decode(),
+            )
+
         is_maximized = (
             self.parent().isMaximized() or self._ctx.is_maximized_pre_fullscreen
         )
@@ -144,3 +217,9 @@ class WindowStateManager(ManagerBase):
 
         elif window_state.is_maximized:
             self.parent().showMaximized()
+
+
+def is_multiple_screens() -> bool:
+    """Is there more than one monitor to stretch fullscreen over?"""
+
+    return env.IS_WINDOWS and len(QGuiApplication.screens()) > 1

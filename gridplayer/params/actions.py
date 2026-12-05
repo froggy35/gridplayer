@@ -1989,6 +1989,14 @@ ACTIONS = MappingProxyType(
             "func": "fullscreen",
             "check_if": "is_fullscreen",
         },
+        "Fullscreen All Screens": {
+            "title": translate("Actions", "Fullscreen On All Screens"),
+            "key": "Shift+F",
+            "icon": "fullscreen",
+            "func": "fullscreen_all_screens",
+            "check_if": "is_fullscreen_all_screens",
+            "show_if": "is_multiple_screens",
+        },
         "Minimize": {
             "title": translate("Actions", "Minimize"),
             "key": "Esc",
