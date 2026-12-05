@@ -174,6 +174,11 @@ _MIRROR_SHIFT_COMMANDS = frozenset(
 )
 
 
+# same video in every cell: take the place the queue works out from the
+# first cell's position when the cell is ready, rather than a fixed one
+MIRROR_SPREAD = "spread"
+
+
 def _is_mirror(block) -> bool:
     return getattr(block._ctx, "is_queue_mirror", False) is True
 
@@ -3661,6 +3666,15 @@ class VideoBlock(QWidget):
             return
 
         self._queue_start_fraction = None
+
+        if fraction == MIRROR_SPREAD:
+            # worked out now, from where the first cell is at this moment,
+            # so the time this cell took to load does not skew the spacing
+            target = self._ctx.commands.queue_mirror_target(self.id)
+            if target is not None:
+                self.seek_percent(target)
+            return
+
         if fraction > 0:
             self.seek_percent(fraction)
 
@@ -3684,7 +3698,7 @@ class VideoBlock(QWidget):
 
         is_same_file = params.uri == template.uri
         if is_same_file and self.is_video_initialized and not self._is_error:
-            if start_fraction is None:
+            if start_fraction is None or start_fraction == 0:
                 self.seek(self.loop_start)
             else:
                 self._apply_queue_start_fraction()

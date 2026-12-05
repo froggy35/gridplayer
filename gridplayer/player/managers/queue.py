@@ -18,6 +18,7 @@ from gridplayer.params.static import VideoInitialState
 from gridplayer.player.managers.base import ManagerBase
 from gridplayer.settings import Settings
 from gridplayer.utils.qt import translate
+from gridplayer.widgets.video_block import MIRROR_SPREAD
 
 MAX_SLOTS = 64
 
@@ -63,6 +64,7 @@ class QueueManager(ManagerBase):
             "queue_add": self.queue_add,
             "queue_skip_all": self.queue_skip_all,
             "queue_mirror_shift": self.queue_mirror_shift,
+            "queue_mirror_target": self.queue_mirror_target,
         }
 
     # --- mode ---
@@ -99,7 +101,7 @@ class QueueManager(ManagerBase):
             self._shuffle_unplayed()
 
         if self._mirror_current is not None:
-            self._mirror_show()
+            self._mirror_show(keep_anchor=True)
             return
 
         extra = blocks[self._slots :]
@@ -144,7 +146,7 @@ class QueueManager(ManagerBase):
 
     def _apply_slot_count(self):
         if self._ctx.is_queue_mirror and self._mirror_current is not None:
-            self._mirror_show()
+            self._mirror_show(keep_anchor=True)
             return
 
         blocks = self._blocks_in_grid_order()
@@ -191,7 +193,7 @@ class QueueManager(ManagerBase):
                 self._cursor = index + 1
                 break
 
-        self._mirror_show()
+        self._mirror_show(keep_anchor=True)
 
     def _mirror_advance(self):
         template = self._take_next(avoid_duplicates=False)
@@ -205,8 +207,14 @@ class QueueManager(ManagerBase):
         self._mirror_current = template
         self._mirror_show()
 
-    def _mirror_show(self):
-        """Every cell plays the current video, evenly spread across it."""
+    def _mirror_show(self, keep_anchor=False):
+        """Every cell plays the current video, evenly spread across it.
+
+        The first cell is the anchor and the others are spread out from it.
+        A new video starts the anchor from the top; otherwise (more or fewer
+        cells, switching the mode on) the anchor plays on undisturbed and
+        only the others move.
+        """
 
         template = self._mirror_current
 
@@ -223,12 +231,49 @@ class QueueManager(ManagerBase):
             )
 
         for index, vb in enumerate(self._blocks_in_grid_order()):
-            fraction = index / self._slots
+            if index == 0:
+                is_playing_it = (
+                    vb.video_params is not None and vb.video_params.uri == template.uri
+                )
+                if keep_anchor and vb in existing and is_playing_it:
+                    continue
+                target = 0
+            else:
+                target = MIRROR_SPREAD
+
             if vb in existing:
-                vb.queue_load(template, start_fraction=fraction)
+                vb.queue_load(template, start_fraction=target)
             else:
                 # brand new cell, already loading the right video
-                vb.set_queue_start_fraction(fraction)
+                vb.set_queue_start_fraction(target)
+
+    def queue_mirror_target(self, block_id):
+        """Where in the video a cell belongs, from the anchor's position."""
+
+        if not (self._ctx.is_queue_mode and self._ctx.is_queue_mirror):
+            return None
+
+        blocks = self._blocks_in_grid_order()
+        ids = [vb.id for vb in blocks]
+        if block_id not in ids:
+            return None
+
+        index = ids.index(block_id)
+        if index == 0:
+            return None
+
+        anchor = blocks[0]
+        cell = blocks[index]
+        base = 0.0
+        if (
+            anchor.is_video_initialized
+            and anchor.video_params is not None
+            and cell.video_params is not None
+            and anchor.video_params.uri == cell.video_params.uri
+        ):
+            base = anchor.position
+
+        return (base + index / len(blocks)) % 1
 
     def toggle_queue_shuffle(self):
         self._is_shuffle = not self._is_shuffle
@@ -311,7 +356,7 @@ class QueueManager(ManagerBase):
                     return
                 self._mirror_show()
             elif len(self._ctx.video_blocks) != self._slots:
-                self._mirror_show()
+                self._mirror_show(keep_anchor=True)
             return
 
         free = self._slots - len(self._ctx.video_blocks)

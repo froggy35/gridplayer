@@ -23,6 +23,8 @@ _BLOCK_IDS = itertools.count()
 class FakeBlock:
     def __init__(self, video):
         self.video_params = video
+        self.is_video_initialized = False
+        self.position = 0.0
         # unique like the real cells, even when they show the same file
         self.id = f"block-{next(_BLOCK_IDS)}"
         self.loaded = []
@@ -601,8 +603,16 @@ def test_cell_mute_all_asks_every_video(mocker):
 # --- same video in every cell ---
 
 
-def _fractions(ctx):
-    return [b.fraction for b in ctx.video_blocks]
+def _fractions(queue):
+    """Where each cell starts, with "spread" worked out like the real cell does."""
+    from gridplayer.widgets.video_block import MIRROR_SPREAD
+
+    return [
+        queue.manager.queue_mirror_target(b.id)
+        if b.fraction == MIRROR_SPREAD
+        else b.fraction
+        for b in queue.ctx.video_blocks
+    ]
 
 
 def test_mirror_shows_one_video_everywhere_staggered(queue):
@@ -611,7 +621,7 @@ def test_mirror_shows_one_video_everywhere_staggered(queue):
     queue.manager.queue_add([_video(1), _video(2)])
 
     assert _on_screen(queue.ctx) == ["1.mp4"] * 4
-    assert _fractions(queue.ctx) == [0, 0.25, 0.5, 0.75]
+    assert _fractions(queue) == [0, 0.25, 0.5, 0.75]
 
 
 def test_mirror_skip_moves_every_cell_to_the_next_video(queue):
@@ -621,7 +631,7 @@ def test_mirror_skip_moves_every_cell_to_the_next_video(queue):
 
     _finish(queue, 2)  # skip pressed in any one cell
     assert _on_screen(queue.ctx) == ["2.mp4"] * 4
-    assert _fractions(queue.ctx) == [0, 0.25, 0.5, 0.75]
+    assert _fractions(queue) == [0, 0.25, 0.5, 0.75]
 
     queue.manager.queue_skip_all()  # and the skip-all button
     assert _on_screen(queue.ctx) == ["1.mp4"] * 4  # repeat wraps around
@@ -650,7 +660,7 @@ def test_mirror_follows_the_slot_count(queue, mocker):
     queue.manager.ask_queue_slots()
 
     assert _on_screen(queue.ctx) == ["1.mp4"] * 2
-    assert _fractions(queue.ctx) == [0, 0.5]
+    assert _fractions(queue) == [0, 0.5]
 
 
 def test_switching_mirror_on_takes_the_first_cells_video(queue):
@@ -861,3 +871,60 @@ def test_queue_ignores_shifts_outside_mirror_mode(queue):
     queue.manager.queue_mirror_shift(queue.ctx.video_blocks[0].id, 7000)
 
     assert all(not hasattr(b, "shifted") for b in queue.ctx.video_blocks)
+
+
+# --- spacing worked out from the first cell ---
+
+
+def test_spacing_follows_where_the_first_cell_is(queue):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+    anchor = queue.ctx.video_blocks[0]
+    anchor.is_video_initialized = True
+    anchor.position = 0.3
+
+    targets = [queue.manager.queue_mirror_target(b.id) for b in queue.ctx.video_blocks]
+
+    assert targets[0] is None  # the anchor is left alone
+    assert targets[1:] == pytest.approx([0.55, 0.8, 0.05])
+
+
+def test_more_cells_leave_the_first_one_playing(queue, mocker):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+    anchor = queue.ctx.video_blocks[0]
+    loads_before = len(anchor.loaded)
+
+    mocker.patch(
+        "gridplayer.player.managers.queue.QCustomSpinboxInput.get_int",
+        return_value=5,
+    )
+    queue.manager.ask_queue_slots()
+
+    assert len(anchor.loaded) == loads_before  # not restarted
+    assert _fractions(queue)[1:] == pytest.approx([0.2, 0.4, 0.6, 0.8])
+
+
+def test_new_video_starts_the_first_cell_from_the_top(queue):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+
+    queue.manager.queue_skip_all()
+
+    assert queue.ctx.video_blocks[0].fraction == 0
+
+
+def test_cell_takes_its_place_from_the_queue_when_ready(mocker):
+    from gridplayer.widgets.video_block import MIRROR_SPREAD
+
+    block = mocker.Mock()
+    block._queue_start_fraction = MIRROR_SPREAD
+    block._ctx.commands.queue_mirror_target.return_value = 0.4
+
+    VideoBlock._apply_queue_start_fraction(block)
+
+    block.seek_percent.assert_called_once_with(0.4)
+    assert block._queue_start_fraction is None
