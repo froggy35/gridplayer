@@ -2,7 +2,7 @@ import contextlib
 import random
 from typing import NamedTuple
 
-from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtCore import QEvent, pyqtSignal
 from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QMessageBox, QVBoxLayout
 
 from gridplayer.dialogs.input_dialog import QCustomSpinboxInput, QFixedGridSizeDialog
@@ -77,7 +77,41 @@ class GridManager(ManagerBase):
         )
 
     def init(self):
+        # the auto grid follows the shape of the window
+        self.parent().installEventFilter(self)
+        self._last_shape = None
+
         self.layout_changed.emit()
+
+    @property
+    def event_map(self):
+        return {QEvent.Resize: self._on_window_resized}
+
+    def _sync_flow_shape(self):
+        """Tell the auto grid what area it fills."""
+
+        window = self.parent()
+        width, height = window.width(), window.height()
+        self._flow.area_aspect = width / height if width > 0 and height > 0 else None
+        self._flow.col_multiple = self._ctx_value("span_columns", 1)
+
+    def _ctx_value(self, name, default):
+        try:
+            return getattr(self._ctx, name)
+        except AttributeError:
+            return default
+
+    def _on_window_resized(self):
+        if self._is_fixed:
+            return
+
+        self._sync_flow_shape()
+        shape = (self._flow.displayed_size(), self._flow.is_fit_effective)
+        if shape == self._last_shape:
+            return
+
+        self._last_shape = shape
+        self.reload_video_grid()
 
     # --- commands / public queries ---
 
@@ -116,6 +150,8 @@ class GridManager(ManagerBase):
 
     @property
     def grid_dimensions(self):
+        if not self._is_fixed:
+            self._sync_flow_shape()
         cols, rows = self._layout.displayed_size()
         return GridDimensions(cols, rows)
 
@@ -678,7 +714,7 @@ class GridManager(ManagerBase):
         widgets = self._ctx.video_blocks.blocks_for_ids(self._flow.order())
         odd_cells = dims.max_size - len(widgets)
 
-        if odd_cells == 0 or not self._flow.is_fit:
+        if odd_cells == 0 or not self._flow.is_fit_effective:
             self._fill_grid(widgets, dims)
         elif self._flow.mode == FlowMode.COLS:
             straight_cells = dims.rows * (dims.cols - 1)

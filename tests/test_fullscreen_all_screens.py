@@ -233,3 +233,22 @@ def test_nothing_happens_off_windows(manager, mocker):
     assert manager.m._all_screens is None
     assert manager.api.calls == []
     assert ws_module.is_multiple_screens() is False
+
+
+def test_grid_is_told_about_the_monitors(manager, mocker):
+    mocker.patch.object(ws_module, "screen_columns", return_value=2)
+
+    manager.m.cmd_fullscreen_all_screens()
+    assert manager.m._ctx.span_columns == 2
+
+    manager.m.cmd_fullscreen_all_screens()
+    assert manager.m._ctx.span_columns == 1
+
+
+def test_grid_is_not_left_split_after_a_failure(manager, mocker):
+    mocker.patch.object(ws_module, "screen_columns", return_value=2)
+    manager.api.fail_set_pos = True
+
+    manager.m.cmd_fullscreen_all_screens()
+
+    assert manager.m._ctx.span_columns == 1

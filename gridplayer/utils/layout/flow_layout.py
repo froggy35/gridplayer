@@ -12,6 +12,13 @@ class FlowMode(Enum):
     COLS = auto()
 
 
+# what the auto grid assumes the videos look like when it sizes the cells
+VIDEO_ASPECT = 16 / 9
+
+# videos this much smaller still count as just as big (rounding, borders)
+_SIZE_TOLERANCE = 0.01
+
+
 class FlowLayout:
     """Wrapping 1D order for Auto (Rows/Columns First). No holes."""
 
@@ -27,12 +34,22 @@ class FlowLayout:
         self.is_fit = is_fit
         self.ids: list[str] = list(ids) if ids else []
 
+        # width / height of the area the grid fills; None sizes the grid by
+        # the video count alone, the way it always did
+        self.area_aspect: float | None = None
+        # monitors side by side under the grid: the columns are kept to a
+        # multiple of this so that no video lies across a monitor's edge
+        self.col_multiple: int = 1
+
     def displayed_size(self) -> tuple[int, int]:
         count = len(self.ids)
         if count <= 1:
             return 1, 1
 
         grid_size = self.size
+        if grid_size == 0 and self.area_aspect:
+            return self._shape_fitted_size(count)
+
         if grid_size == 0:
             grid_size = math.ceil(math.sqrt(count))
 
@@ -40,6 +57,55 @@ class FlowLayout:
         if self.mode != FlowMode.COLS:
             return grid_size, grid_slices
         return grid_slices, grid_size
+
+    @property
+    def is_fit_effective(self) -> bool:
+        """Stretch the last row/column? Not across a monitor's edge."""
+
+        return self.is_fit and self.col_multiple <= 1
+
+    def _classic_size(self, count: int) -> tuple[int, int]:
+        grid_size = math.ceil(math.sqrt(count))
+        grid_slices = math.ceil(count / grid_size)
+        if self.mode != FlowMode.COLS:
+            return grid_size, grid_slices
+        return grid_slices, grid_size
+
+    def _shape_fitted_size(self, count: int) -> tuple[int, int]:
+        """The columns and rows that show the videos biggest in this area.
+
+        Every column count is tried; for each, the videos get the largest
+        16:9 picture that fits their cell. The biggest picture wins. Among
+        the ones about as big, the fewest empty cells win, then the shape
+        the grid always had, so an ordinary window looks as it did.
+        """
+
+        classic = self._classic_size(count)
+        multiple = max(self.col_multiple, 1)
+
+        candidates = []
+        for cols in range(1, count + multiple + 1):
+            if cols % multiple:
+                continue
+            rows = math.ceil(count / cols)
+
+            cell_width = self.area_aspect / cols
+            cell_height = 1 / rows
+            picture = min(cell_width / VIDEO_ASPECT, cell_height)
+
+            candidates.append((picture, cols * rows - count, (cols, rows)))
+
+        if not candidates:
+            return classic
+
+        biggest = max(c[0] for c in candidates)
+        good = [c for c in candidates if c[0] >= biggest * (1 - _SIZE_TOLERANCE)]
+
+        def preference(candidate):
+            _, empty, size = candidate
+            return (empty, size != classic)
+
+        return min(good, key=preference)[2]
 
     def id_at(self, row: int, col: int) -> str | None:
         cols, rows = self.displayed_size()

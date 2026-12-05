@@ -23,6 +23,9 @@ class WindowStateManager(ManagerBase):
 
         # fullscreen across every monitor (Windows only), see win32_span
         self._all_screens = None
+        # monitors side by side under the window right now; the auto grid
+        # keeps its columns to a multiple of it
+        self._ctx.span_columns = 1
         self._all_screens_was_fullscreen = False
         self._pre_all_screens_geometry = None
         self._ctx.is_pause_minimized = Settings().get("playlist/pause_minimized")
@@ -130,6 +133,7 @@ class WindowStateManager(ManagerBase):
 
         if self._all_screens is not None:
             state, self._all_screens = self._all_screens, None
+            self._ctx.span_columns = 1
             try:
                 win32_span.unspan(state)
             except OSError:
@@ -153,8 +157,11 @@ class WindowStateManager(ManagerBase):
             placement = win32_span.get_placement(hwnd)
             if window.isMaximized():
                 window.showNormal()
+            # set before the move: the grid relays itself out on the resize
+            self._ctx.span_columns = screen_columns()
             state = win32_span.span(hwnd, placement)
         except OSError:
+            self._ctx.span_columns = 1
             self._log.warning("Fullscreen on all screens failed", exc_info=True)
             if was_fullscreen:
                 window.showFullScreen()
@@ -223,3 +230,9 @@ def is_multiple_screens() -> bool:
     """Is there more than one monitor to stretch fullscreen over?"""
 
     return env.IS_WINDOWS and len(QGuiApplication.screens()) > 1
+
+
+def screen_columns() -> int:
+    """How many monitors stand side by side."""
+
+    return max(len({s.geometry().x() for s in QGuiApplication.screens()}), 1)
