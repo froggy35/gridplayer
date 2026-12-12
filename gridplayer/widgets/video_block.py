@@ -3516,7 +3516,27 @@ class VideoBlock(QWidget):
         self.video_driver.set_pause(paused)
 
     def mute_unmute(self):
+        # same video in every cell: turning one cell up takes the sound
+        # away from whichever cell had it
+        if self.video_params.is_muted and _is_queue_slot(self) and _is_mirror(self):
+            self._ctx.commands.queue_audio_solo(self.id)
+            return
+
         self.set_muted(not self.video_params.is_muted)
+
+    def set_muted_soon(self, muted: bool):
+        """Muted or not, now or as soon as the video has loaded."""
+
+        if self.video_params is None:
+            return
+
+        if self.is_video_initialized:
+            if self.video_params.is_muted != muted:
+                self.set_muted(muted)
+            return
+
+        # picked up when loading finishes
+        self.video_params.is_muted = muted
 
     @only_initialized
     def set_muted(self, muted):

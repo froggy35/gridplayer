@@ -37,11 +37,16 @@ class FakeBlock:
     def queue_load(self, template, start_fraction=None):
         self.loaded.append(template)
         # like the real cell: new file, same cell identity
-        self.video_params = template.model_copy(update={"id": self.video_params.id})
+        self.video_params = template.model_copy(
+            update={"id": self.video_params.id, "is_muted": self.video_params.is_muted}
+        )
         self.fraction = start_fraction
 
     def set_queue_start_fraction(self, fraction):
         self.fraction = fraction
+
+    def set_muted_soon(self, muted):
+        self.video_params.is_muted = muted
 
     def mirror_shift(self, distance_ms):
         self.shifted = [*getattr(self, "shifted", []), distance_ms]
@@ -567,6 +572,7 @@ def _toggle_mute(mocker, muted_states):
     manager._ctx.video_blocks = [
         SimpleNamespace(video_params=SimpleNamespace(is_muted=m)) for m in muted_states
     ]
+    manager._is_mirror_mode.return_value = False
     VideoBlocksManager.cmd_all_toggle_muted(manager)
     return manager.all_set_muted.emit.call_args.args[0]
 
@@ -928,3 +934,161 @@ def test_cell_takes_its_place_from_the_queue_when_ready(mocker):
 
     block.seek_percent.assert_called_once_with(0.4)
     assert block._queue_start_fraction is None
+
+
+# --- same video in every cell: one cell plays the sound ---
+
+
+def _sound(queue):
+    return [
+        "on" if not b.video_params.is_muted else "-" for b in queue.ctx.video_blocks
+    ]
+
+
+def _mirror_with_four(queue):
+    queue.manager.toggle_queue_mirror()
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(1), _video(2)])
+
+
+def test_first_cell_plays_the_sound(queue):
+    _mirror_with_four(queue)
+    assert _sound(queue) == ["on", "-", "-", "-"]
+
+
+def test_turning_a_cell_up_takes_the_sound_from_the_other(queue):
+    _mirror_with_four(queue)
+    third = queue.ctx.video_blocks[2]
+
+    queue.manager.queue_audio_solo(third.id)
+
+    assert _sound(queue) == ["-", "-", "on", "-"]
+
+
+def test_sound_cell_stays_through_the_next_video(queue):
+    _mirror_with_four(queue)
+    queue.manager.queue_audio_solo(queue.ctx.video_blocks[1].id)
+
+    queue.manager.queue_skip_all()
+
+    assert _sound(queue) == ["-", "on", "-", "-"]
+
+
+def test_all_silent_then_sound_back_for_that_cell_only(queue):
+    _mirror_with_four(queue)
+    queue.manager.queue_audio_solo(queue.ctx.video_blocks[3].id)
+    queue.ctx.video_blocks[3].video_params.is_muted = True  # turned down
+
+    queue.manager.queue_audio_solo()
+
+    assert _sound(queue) == ["-", "-", "-", "on"]
+
+
+def test_fewer_cells_hand_the_sound_to_the_first(queue, mocker):
+    _mirror_with_four(queue)
+    queue.manager.queue_audio_solo(queue.ctx.video_blocks[3].id)
+
+    mocker.patch(
+        "gridplayer.player.managers.queue.QCustomSpinboxInput.get_int",
+        return_value=2,
+    )
+    queue.manager.ask_queue_slots()
+
+    assert _sound(queue) == ["on", "-"]
+
+
+def test_fewer_cells_keep_it_silent_if_it_was(queue, mocker):
+    _mirror_with_four(queue)
+    last = queue.ctx.video_blocks[3]
+    queue.manager.queue_audio_solo(last.id)
+    last.video_params.is_muted = True
+
+    mocker.patch(
+        "gridplayer.player.managers.queue.QCustomSpinboxInput.get_int",
+        return_value=2,
+    )
+    queue.manager.ask_queue_slots()
+
+    assert _sound(queue) == ["-", "-"]
+
+
+def test_more_cells_start_silent(queue, mocker):
+    _mirror_with_four(queue)
+
+    mocker.patch(
+        "gridplayer.player.managers.queue.QCustomSpinboxInput.get_int",
+        return_value=6,
+    )
+    queue.manager.ask_queue_slots()
+
+    assert _sound(queue) == ["on", "-", "-", "-", "-", "-"]
+
+
+def test_sound_rule_only_in_mirror_mode(queue):
+    queue.manager.toggle_queue_mode()
+    queue.manager.queue_add([_video(n) for n in range(1, 5)])
+    before = _sound(queue)
+
+    queue.manager.queue_audio_solo(queue.ctx.video_blocks[2].id)
+
+    assert _sound(queue) == before
+
+
+def test_cell_speaker_asks_for_the_sound_in_mirror_mode(mocker):
+    block = _mock_block(mocker, is_queue_mode=True)
+    block._ctx.is_queue_mirror = True
+    block._ctx.commands = mocker.Mock()
+    block.video_params.is_muted = True
+
+    VideoBlock.mute_unmute(block)
+
+    block._ctx.commands.queue_audio_solo.assert_called_once_with("cell")
+    block.set_muted.assert_not_called()
+
+
+def test_cell_speaker_turns_its_own_sound_down(mocker):
+    block = _mock_block(mocker, is_queue_mode=True)
+    block._ctx.is_queue_mirror = True
+    block._ctx.commands = mocker.Mock()
+    block.video_params.is_muted = False
+
+    VideoBlock.mute_unmute(block)
+
+    block.set_muted.assert_called_once_with(True)
+
+
+def test_cell_speaker_as_before_outside_mirror_mode(mocker):
+    block = _mock_block(mocker, is_queue_mode=False)
+    block._ctx.commands = mocker.Mock()
+    block.video_params.is_muted = True
+
+    VideoBlock.mute_unmute(block)
+
+    block.set_muted.assert_called_once_with(False)
+    block._ctx.commands.queue_audio_solo.assert_not_called()
+
+
+def test_mute_all_brings_back_just_the_sound_cell_in_mirror_mode(mocker):
+    from gridplayer.player.managers.video_blocks import VideoBlocksManager
+
+    manager = mocker.Mock()
+    manager._ctx.video_blocks = [
+        SimpleNamespace(video_params=SimpleNamespace(is_muted=True)) for _ in range(3)
+    ]
+    manager._is_mirror_mode.return_value = True
+
+    VideoBlocksManager.cmd_all_toggle_muted(manager)
+
+    manager._ctx.commands.queue_audio_solo.assert_called_once_with()
+    manager.all_set_muted.emit.assert_not_called()
+
+
+def test_muted_soon_waits_for_a_loading_cell(mocker):
+    block = mocker.Mock()
+    block.is_video_initialized = False
+    block.video_params.is_muted = False
+
+    VideoBlock.set_muted_soon(block, True)
+
+    assert block.video_params.is_muted is True
+    block.set_muted.assert_not_called()

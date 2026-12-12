@@ -31,6 +31,8 @@ class QueueManager(ManagerBase):
         # one video at a time, shown in every cell, staggered in time
         self._ctx.is_queue_mirror = Settings().get("queue/mirror")
         self._mirror_current: Video | None = None
+        # same video in every cell: the one cell that plays the sound
+        self._audio_cell_id: str | None = None
 
         # remembered between starts (per copy, in the portable version)
         self._slots = min(max(Settings().get("queue/slots"), 1), MAX_SLOTS)
@@ -65,6 +67,7 @@ class QueueManager(ManagerBase):
             "queue_skip_all": self.queue_skip_all,
             "queue_mirror_shift": self.queue_mirror_shift,
             "queue_mirror_target": self.queue_mirror_target,
+            "queue_audio_solo": self.queue_audio_solo,
         }
 
     # --- mode ---
@@ -118,6 +121,7 @@ class QueueManager(ManagerBase):
         self._ctx.is_queue_mode = False
         self._update_queue_buttons()
         self._mirror_current = None
+        self._audio_cell_id = None
         self._playlist = []
         self._queue = []
         self._cursor = 0
@@ -185,6 +189,10 @@ class QueueManager(ManagerBase):
         if not blocks:
             return
 
+        # the first cell plays the sound, the others are silent
+        self._audio_cell_id = blocks[0].id
+        self._apply_audio_solo(is_sound_on=True)
+
         # the first cell's video goes to every cell
         first = blocks[0].video_params
         self._mirror_current = _template_from(first)
@@ -208,6 +216,25 @@ class QueueManager(ManagerBase):
         self._mirror_show()
 
     def _mirror_show(self, keep_anchor=False):
+        # if the sound cell goes away, the next one carries on as it was;
+        # on a fresh start the first cell plays the sound
+        was_audible = self._is_audio_cell_audible()
+        self._mirror_show_cells(keep_anchor)
+        self._apply_audio_solo(
+            is_new_cell_audible=True if was_audible is None else was_audible
+        )
+
+    def _is_audio_cell_audible(self):
+        if self._audio_cell_id is None:
+            return None
+
+        vb = self._ctx.video_blocks.by_id(self._audio_cell_id)
+        if vb is None or vb.video_params is None:
+            return None
+
+        return not vb.video_params.is_muted
+
+    def _mirror_show_cells(self, keep_anchor=False):
         """Every cell plays the current video, evenly spread across it.
 
         The first cell is the anchor and the others are spread out from it.
@@ -246,6 +273,45 @@ class QueueManager(ManagerBase):
             else:
                 # brand new cell, already loading the right video
                 vb.set_queue_start_fraction(target)
+
+    def queue_audio_solo(self, block_id=None):
+        """Give the sound to one cell and silence the rest.
+
+        Without a cell given, the one that had the sound last gets it back
+        (or the first cell, if that one is gone).
+        """
+
+        if not (self._ctx.is_queue_mode and self._ctx.is_queue_mirror):
+            return
+
+        if block_id is not None:
+            self._audio_cell_id = block_id
+
+        self._apply_audio_solo(is_sound_on=True)
+
+    def _apply_audio_solo(self, is_sound_on=None, is_new_cell_audible=True):
+        """One cell audible (or none, if it was turned down), the rest muted."""
+
+        blocks = self._blocks_in_grid_order()
+        if not blocks:
+            return
+
+        ids = [vb.id for vb in blocks]
+        if self._audio_cell_id not in ids:
+            # no sound cell (yet, or any more): the first cell takes over
+            self._audio_cell_id = ids[0]
+            if is_sound_on is None:
+                is_sound_on = is_new_cell_audible
+
+        for vb in blocks:
+            if vb.id != self._audio_cell_id:
+                vb.set_muted_soon(True)
+                continue
+
+            if is_sound_on is None:
+                # keep whatever the cell had, unless it is new to the job
+                continue
+            vb.set_muted_soon(not is_sound_on)
 
     def queue_mirror_target(self, block_id):
         """Where in the video a cell belongs, from the anchor's position."""
@@ -344,6 +410,7 @@ class QueueManager(ManagerBase):
 
     def on_playlist_closed(self):
         self._mirror_current = None
+        self._audio_cell_id = None
         self._playlist = []
         self._queue = []
         self._cursor = 0

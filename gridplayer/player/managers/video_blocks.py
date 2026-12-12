@@ -254,7 +254,19 @@ class VideoBlocksManager(ManagerBase):
             for vb in self._ctx.video_blocks
             if vb.video_params is not None
         )
+
+        # same video in every cell: sound back for the one cell only
+        if not is_any_audible and self._is_mirror_mode():
+            self._ctx.commands.queue_audio_solo()
+            return
+
         self.all_set_muted.emit(is_any_audible)
+
+    def _is_mirror_mode(self):
+        try:
+            return bool(self._ctx.is_queue_mode and self._ctx.is_queue_mirror)
+        except AttributeError:
+            return False
 
     def cmd_all_play_pause(self):
         is_at_least_one_unpaused = bool(self._ctx.video_blocks.unpaused)
