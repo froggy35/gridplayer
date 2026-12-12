@@ -32,6 +32,43 @@ jobs:
         with:
           args: install wget zip
 
+      # Newer Windows runners come without unzip. The build only needs it to
+      # unpack VLC ("unzip -oq FILE -d DIR"), so Python stands in for it.
+      - name: Provide unzip
+        run: |
+          if command -v unzip >/dev/null; then
+            echo "unzip is there already"
+            exit 0
+          fi
+          mkdir -p "$HOME/tools"
+          cat > "$HOME/tools/unzip" <<'EOF'
+          #!/bin/bash
+          # just enough of unzip for the build: unzip [-o] [-q] FILE [-d DIR]
+          dest="."
+          file=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2 ;;
+              -*) shift ;;
+              *) file="$1"; shift ;;
+            esac
+          done
+          if command -v cygpath >/dev/null; then
+            file=$(cygpath -w "$file")
+            dest=$(cygpath -w "$dest")
+          fi
+          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$file" "$dest"
+          EOF
+          chmod +x "$HOME/tools/unzip"
+          cygpath -w "$HOME/tools" >> "$GITHUB_PATH"
+
+      # stop early, with a clear message, if a tool is still missing
+      - name: Check requirements
+        run: |
+          command -v wget
+          command -v unzip
+          command -v python
+
       - name: Export requirements
         run: just build-requirements
 
